@@ -50,6 +50,10 @@ VITE_SUPABASE_PUBLISHABLE_KEY=<publishable key>
 Without both variables the app shows a "Walnut needs its backend" notice instead of the sign-in screen.
 
 1. **Create the data table.** Run `supabase/migrations/0001_walnut_multiuser.sql` in the Supabase dashboard → SQL Editor. It creates `public.walnut_data`, enables row-level security, and adds policies so each signed-in user can only read and write the row whose `user_id` is their own `auth.uid()`. (Already applied to the live project.)
+   - `0002_walnut_backups.sql` adds the per-account snapshot table that Settings → *Cloud backups* reads.
+   - `0003_walnut_conflict_safe_save.sql` adds `walnut_save()`, the compare-and-swap write that stops a second device from silently overwriting a newer document. Until it is applied the app keeps saving with the older last-write-wins upsert, so nothing breaks — but two open devices can still collide.
+
+   Apply every file in `supabase/migrations/` in order, including the ones added after a project was first set up.
 2. **Turn off email confirmation** for instant sign-up: Authentication → Sign In / Providers → Email → disable **Confirm email**. With it enabled, Supabase sends a confirmation link and the app shows a "Confirm your email" screen until it is clicked; the built-in sender is also rate-limited, so it is not suitable for real use without custom SMTP.
 3. **Set the site URL** under Authentication → URL Configuration, and add `http://localhost:5173` as a redirect URL for local development if you keep confirmation on.
 
