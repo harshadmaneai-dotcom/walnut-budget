@@ -3,11 +3,18 @@
   "private": true,
   "version": "2.1.1",
   "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "preflight": "node scripts/preflight.mjs",
+    "apk:release": "npm run preflight && npm run android:sync && node scripts/android.mjs release",
+    "apk:bundle": "npm run preflight && npm run android:sync && node scripts/android.mjs bundle",
+    "apk:install": "node scripts/android.mjs install",
     "desktop:compile": "tsc -p tsconfig.electron.json && node -e \"require('fs').writeFileSync('dist-electron/package.json', JSON.stringify({ type: 'commonjs' }) + '\\n')\"",
     "desktop": "npm run build && npm run desktop:compile && electron-builder --win nsis",
     "desktop:mac": "npm run build && npm run desktop:compile && electron-builder --mac dmg",
