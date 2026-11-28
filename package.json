@@ -63,7 +63,7 @@
     }
   },
   "dependencies": {
-    "@capacitor/android": "^8.6.0",
+    "@capacitor/android": "^8.6.2",
     "@capacitor/core": "^8.6.0",
     "@supabase/supabase-js": "^2.119.0",
     "electron-updater": "^6.8.11",
