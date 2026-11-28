@@ -753,6 +753,12 @@ textarea:focus-visible {
   width: 9px; height: 9px; border-radius: 50%; background: var(--red);
   box-shadow: 0 0 0 4px rgba(214, 69, 69, .14); flex-shrink: 0;
 }
+/* A kept local backup is reassuring, not a failure. */
+.sync-banner.recovery { background: #f4fbf3; border-color: #cfe8ca; }
+.sync-dot.recovery { background: var(--green); box-shadow: 0 0 0 4px rgba(60, 140, 70, .14); }
+/* A conflict needs a decision, so it sits between the two: amber, not red. */
+.sync-banner.conflict { background: #fffaf0; border-color: #efd9b0; }
+.sync-dot.conflict { background: #b8862c; box-shadow: 0 0 0 4px rgba(184, 134, 44, .16); }
 .sync-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; font-size: 12px; line-height: 1.4; }
 .sync-text strong { font-size: 12.5px; }
 .sync-text span {

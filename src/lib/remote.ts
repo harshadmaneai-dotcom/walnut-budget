@@ -1,4 +1,5 @@
 import type { AppData } from './types';
+import { readSaveOutcome } from './sync';
 import { supabase } from './supabase';
 
 /** One row per account. RLS on the table restricts every operation to auth.uid(). */
@@ -120,10 +121,57 @@ export async function fetchBackup(userId: string, id: number): Promise<AppData |
   return (data?.data as AppData | undefined) ?? null;
 }
 
-/** Saves the document and returns the server's timestamp for the row. */
-export async function saveRemote(userId: string, doc: AppData): Promise<string | null> {
-  if (!supabase) return null;
-  const { data, error } = await supabase
+function isMissingFunction(err: RemoteError): boolean {
+  const text = `${err.code ?? ''} ${err.message ?? ''}`.toLowerCase();
+  return (
+    err.code === 'PGRST202' ||
+    err.code === '42883' ||
+    text.includes('could not find the function') ||
+    text.includes('function public.walnut_save')
+  );
+}
+
+/** A save either landed (with the row's new timestamp) or lost a race to another device. */
+export type SaveResult =
+  | { status: 'saved'; updatedAt: string | null }
+  | { status: 'conflict'; updatedAt: string; data: AppData };
+
+/**
+ * Saves the document. `expectedUpdatedAt` is the timestamp this device last saw for the row;
+ * the database replaces it only if it still holds that timestamp, so a device that was offline
+ * cannot quietly discard a newer edit made elsewhere. A refused write returns the server copy
+ * for the app to offer instead of overwriting it.
+ */
+export async function saveRemote(
+  userId: string,
+  doc: AppData,
+  expectedUpdatedAt: string | null = null,
+): Promise<SaveResult> {
+  if (!supabase) return { status: 'saved', updatedAt: null };
+
+  const { data, error } = await supabase.rpc('walnut_save', {
+    p_version: doc.version,
+    p_data: doc,
+    p_expected: expectedUpdatedAt,
+  });
+
+  if (!error) {
+    const outcome = readSaveOutcome(data);
+    if (outcome.status === 'conflict') {
+      return { status: 'conflict', updatedAt: outcome.updatedAt, data: outcome.data as AppData };
+    }
+    if (outcome.status === 'saved') return outcome;
+    if (outcome.status === 'unauthorized') {
+      throw new Error('Your session has expired. Sign in again to keep syncing.');
+    }
+    throw new Error('The server did not confirm the save. Try again in a moment.');
+  }
+
+  // A database that has not run the latest migration has no walnut_save function. Keep
+  // saving with the old upsert until it does, so the app is never blocked on a migration.
+  if (!isMissingFunction(error)) throw toMessage(error);
+
+  const { data: legacy, error: legacyError } = await supabase
     .from(DATA_TABLE)
     .upsert({
       user_id: userId,
@@ -133,6 +181,9 @@ export async function saveRemote(userId: string, doc: AppData): Promise<string |
     })
     .select('updated_at')
     .single();
-  if (error) throw toMessage(error);
-  return typeof data?.updated_at === 'string' ? data.updated_at : null;
+  if (legacyError) throw toMessage(legacyError);
+  return {
+    status: 'saved',
+    updatedAt: typeof legacy?.updated_at === 'string' ? legacy.updated_at : null,
+  };
 }

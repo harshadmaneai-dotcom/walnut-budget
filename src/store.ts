@@ -42,16 +42,25 @@ function messageOf(err: unknown): string {
 /** Writes are coalesced: a burst of edits becomes one upsert, never one per keystroke. */
 const REMOTE_SAVE_DELAY_MS = 600;
 
+/** A save the cloud refused because another device had already written a newer document. */
+export interface SyncConflict {
+  remote: AppData;
+  /** The server timestamp of that newer document, so it can be replaced deliberately. */
+  remoteAt: string;
+}
+
 export function useStore(userId: string) {
   const [initial] = useState(() => loadCached(userId));
   const [data, setData] = useState<AppData>(() => withDueRecurring(initial.data));
-  const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'error'>(
-    remoteEnabled ? 'syncing' : 'local',
-  );
+  const [syncStatus, setSyncStatus] = useState<
+    'local' | 'syncing' | 'synced' | 'error' | 'conflict'
+  >(remoteEnabled ? 'syncing' : 'local');
   const [syncError, setSyncError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   /** Id of the local copy kept when a cloud update dropped records; null once dismissed. */
   const [recoverySnapshot, setRecoverySnapshot] = useState<string | null>(null);
+  /** Set when the cloud refused a write because another device saved first. */
+  const [conflict, setConflict] = useState<SyncConflict | null>(null);
   const [ready, setReady] = useState(!remoteEnabled);
   const lastError = useRef<string | null>(null);
   const dataRef = useRef(data);
@@ -99,6 +108,50 @@ export function useStore(userId: string) {
     setSyncError(message);
     setSyncStatus('error');
   }, []);
+
+  /**
+   * One save attempt. The expected timestamp is read when the write actually runs, so a queued
+   * save picks up whatever the write before it recorded. A refusal becomes a conflict for the
+   * person to settle; the local document is never thrown away to resolve it.
+   */
+  const push = useCallback(
+    (snapshot: AppData, expected?: string | null) => {
+      writeChain.current = writeChain.current
+        .then(() =>
+          saveRemote(
+            userId,
+            snapshot,
+            expected === undefined ? lastRemoteAt.current : expected,
+          ),
+        )
+        .then((result) => {
+          if (result.status === 'conflict') {
+            // The server returned the document we are already holding: another device saved
+            // the same content, so there is nothing to ask about.
+            if (JSON.stringify(result.data) === JSON.stringify(snapshot)) {
+              lastRemoteAt.current = result.updatedAt;
+              if (latestData.current === snapshot) clearDirty(userId);
+              setSyncStatus('synced');
+              setSyncError(null);
+              return;
+            }
+            setConflict({ remote: normalizeData(result.data), remoteAt: result.updatedAt });
+            setSyncError(null);
+            setSyncStatus('conflict');
+            return;
+          }
+          if (result.updatedAt) lastRemoteAt.current = result.updatedAt;
+          // Keep the unsynced marker until the newest document has reached the cloud.
+          if (latestData.current === snapshot) clearDirty(userId);
+          lastError.current = null;
+          setConflict(null);
+          setSyncStatus('synced');
+          setSyncError(null);
+        })
+        .catch(reportError);
+    },
+    [userId, reportError],
+  );
 
   useEffect(() => {
     if (!remoteEnabled) return;
@@ -173,19 +226,9 @@ export function useStore(userId: string) {
     if (pendingTimer.current !== null) window.clearTimeout(pendingTimer.current);
     pendingTimer.current = window.setTimeout(() => {
       pendingTimer.current = null;
-      const snapshot = latestData.current;
-      writeChain.current = writeChain.current
-        .then(() => saveRemote(userId, snapshot))
-        .then((updatedAt) => {
-          if (updatedAt) lastRemoteAt.current = updatedAt;
-          // Keep the unsynced marker until the newest document has reached the cloud.
-          if (latestData.current === snapshot) clearDirty(userId);
-          setSyncStatus('synced');
-          setSyncError(null);
-        })
-        .catch(reportError);
+      push(latestData.current);
     }, REMOTE_SAVE_DELAY_MS);
-  }, [data, ready, userId, reportError]);
+  }, [data, ready, userId, push]);
 
   /**
    * Cheap push check for open devices. Only updated_at is fetched; the document itself is
@@ -256,18 +299,9 @@ export function useStore(userId: string) {
   const retrySync = useCallback(() => {
     if (!remoteEnabled) return;
     setSyncStatus('syncing');
-    const snapshot = dataRef.current;
     markDirty(userId);
-    writeChain.current = writeChain.current
-      .then(() => saveRemote(userId, snapshot))
-      .then((updatedAt) => {
-        if (updatedAt) lastRemoteAt.current = updatedAt;
-        clearDirty(userId);
-        setSyncStatus('synced');
-        setSyncError(null);
-      })
-      .catch(reportError);
-  }, [userId, reportError]);
+    push(dataRef.current);
+  }, [userId, push]);
 
   const update = useCallback((fn: (prev: AppData) => AppData) => setData((prev) => fn(prev)), []);
   const replaceAll = useCallback((next: AppData) => setData(next), []);
@@ -288,6 +322,34 @@ export function useStore(userId: string) {
     if (restored) setData(restored);
   }, [recoverySnapshot, userId]);
 
+  /**
+   * The cloud copy wins. It is adopted exactly as another device saved it, with a local
+   * snapshot kept if that copy would drop any entry.
+   */
+  const useCloudVersion = useCallback(() => {
+    if (!conflict) return;
+    const next = withDueRecurring(conflict.remote);
+    lastRemoteAt.current = conflict.remoteAt;
+    clearDirty(userId);
+    setConflict(null);
+    preserveBeforeRemote(next);
+    // Marking it as received stops the data effect from sending it straight back.
+    remoteApplied.current = next;
+    setData(next);
+    setSyncStatus('synced');
+    setSyncError(null);
+  }, [conflict, userId, preserveBeforeRemote]);
+
+  /** This device's copy wins: the newer cloud row is replaced on purpose. */
+  const keepLocalVersion = useCallback(() => {
+    if (!conflict) return;
+    const remoteAt = conflict.remoteAt;
+    setConflict(null);
+    setSyncStatus('syncing');
+    markDirty(userId);
+    push(dataRef.current, remoteAt);
+  }, [conflict, userId, push]);
+
   return {
     data,
     update,
@@ -296,6 +358,9 @@ export function useStore(userId: string) {
     syncError,
     recoveryNotice,
     restoreRecoveryCopy,
+    conflict,
+    useCloudVersion,
+    keepLocalVersion,
     dismissRecovery,
     retrySync,
     ready,

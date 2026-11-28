@@ -118,6 +118,21 @@ function BudgetApp({ userId }: { userId: string }) {
           </div>
         </WeekStartProvider>
       </main>
+      {store.conflict && (
+        <div className="sync-banner conflict" role="alert" aria-live="assertive">
+          <span className="sync-dot conflict" aria-hidden="true" />
+          <div className="sync-text">
+            <strong>Another device saved first</strong>
+            <span>Your edits are still here. Choose which copy to keep.</span>
+          </div>
+          <button className="btn small" onClick={store.keepLocalVersion}>
+            Keep mine
+          </button>
+          <button className="btn small ghost" onClick={store.useCloudVersion}>
+            Use cloud copy
+          </button>
+        </div>
+      )}
       {store.syncError && (
         <div className="sync-banner" role="status" aria-live="polite">
           <span className="sync-dot" aria-hidden="true" />
