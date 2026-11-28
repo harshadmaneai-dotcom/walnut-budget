@@ -9,7 +9,7 @@ import { ConfirmHost } from './components/confirm';
 import { WeekStartProvider } from './components/DatePicker';
 import { Icon, type IconName } from './components/Icon';
 import { AuthProvider, useAuth } from './lib/auth';
-import { AuthScreen, BackendNotice } from './components/AuthScreen';
+import { AuthScreen, BackendNotice, ResetPasswordScreen } from './components/AuthScreen';
 import { Logo } from './components/Logo';
 import { Landing } from './pages/Landing';
 import { Tour } from './components/Tour';
@@ -135,7 +135,10 @@ function BudgetApp({ userId }: { userId: string }) {
             <strong>Local backup kept</strong>
             <span>{store.recoveryNotice}</span>
           </div>
-          <a className="btn small" href="#settings">Review</a>
+          <button className="btn small" onClick={store.restoreRecoveryCopy}>
+            Restore my copy
+          </button>
+          <a className="btn small" href="#settings">Settings</a>
           <button
             className="update-dismiss"
             aria-label="Dismiss recovery notice"
@@ -175,7 +178,7 @@ function useHash() {
 
 /** Decides between the guest pages and the budget app. Each account gets its own store. */
 function Gate() {
-  const { user, loading } = useAuth();
+  const { user, loading, recovering } = useAuth();
   const hash = useHash();
   const wasGuest = useRef(false);
 
@@ -197,6 +200,8 @@ function Gate() {
 
   if (!backendConfigured) return <BackendNotice />;
   if (loading) return <Splash />;
+  // A recovery link signs the user in; the only useful screen is the new-password form.
+  if (recovering) return <ResetPasswordScreen />;
   if (!user) {
     const route = guestRoute();
     if (route === 'landing') {

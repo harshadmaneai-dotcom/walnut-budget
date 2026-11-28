@@ -5,6 +5,7 @@ import {
   isBlankData,
   isDirty,
   loadCached,
+  loadSnapshot,
   markDirty,
   markLegacyClaimed,
   normalizeData,
@@ -49,6 +50,8 @@ export function useStore(userId: string) {
   );
   const [syncError, setSyncError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
+  /** Id of the local copy kept when a cloud update dropped records; null once dismissed. */
+  const [recoverySnapshot, setRecoverySnapshot] = useState<string | null>(null);
   const [ready, setReady] = useState(!remoteEnabled);
   const lastError = useRef<string | null>(null);
   const dataRef = useRef(data);
@@ -65,6 +68,7 @@ export function useStore(userId: string) {
       if (missing === 0) return;
       const snapshot = saveSnapshot(userId, dataRef.current);
       if (!snapshot) return;
+      setRecoverySnapshot(snapshot.id);
       setRecoveryNotice(
         `A cloud update would have removed ${missing} ${missing === 1 ? 'entry' : 'entries'}. A local backup was kept.`,
       );
@@ -267,9 +271,35 @@ export function useStore(userId: string) {
 
   const update = useCallback((fn: (prev: AppData) => AppData) => setData((prev) => fn(prev)), []);
   const replaceAll = useCallback((next: AppData) => setData(next), []);
-  const dismissRecovery = useCallback(() => setRecoveryNotice(null), []);
+  const dismissRecovery = useCallback(() => {
+    setRecoveryNotice(null);
+    setRecoverySnapshot(null);
+  }, []);
 
-  return { data, update, replaceAll, syncStatus, syncError, recoveryNotice, dismissRecovery, retrySync, ready };
+  /**
+   * Puts this device's copy back after a cloud update dropped records. The change flows through
+   * the normal save path, so every other device receives it on its next poll.
+   */
+  const restoreRecoveryCopy = useCallback(() => {
+    if (!recoverySnapshot) return;
+    const restored = loadSnapshot(userId, recoverySnapshot);
+    setRecoveryNotice(null);
+    setRecoverySnapshot(null);
+    if (restored) setData(restored);
+  }, [recoverySnapshot, userId]);
+
+  return {
+    data,
+    update,
+    replaceAll,
+    syncStatus,
+    syncError,
+    recoveryNotice,
+    restoreRecoveryCopy,
+    dismissRecovery,
+    retrySync,
+    ready,
+  };
 }
 
 export type Store = ReturnType<typeof useStore>;

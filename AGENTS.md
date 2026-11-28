@@ -27,6 +27,9 @@ Backend is Supabase (auth + one JSON row per user in `walnut_data`, RLS).
 - Keystore password is a known weakness (documented in README). Do **not** regenerate the key to
   "fix" it; re-encrypt the same key with `keytool -importkeystore` or leave it alone.
 - Never commit secrets. `.env*` stays untracked; Vercel/GitHub secrets stay in their stores.
+- **Release last.** Work lands on `next/<version>` and `npm run release` runs only after the
+  verification gate passes. Never republish a version with different content: the updater cannot
+  tell the two builds apart.
 
 ## Commands
 
@@ -40,8 +43,20 @@ npm run apk:release    # preflight, build web, cap sync, assembleRelease
 npm run apk:bundle     # same, but bundleRelease (AAB; not used by the current pipeline)
 npm run apk:install    # adb install -r the release APK and launch it
 npm run desktop        # web build + electron compile + NSIS installer into release/
+npm run test:rls       # two-user RLS proof against local Supabase
 npm run release patch  # bump, tag, push; CI builds and publishes both platforms
 ```
+
+## Testing without touching the live app
+
+Never test against the published release, the user's installed app, or production data.
+
+| Surface | Isolated way |
+| --- | --- |
+| Database, auth, RLS | `npx supabase start` (Docker), `npx supabase db reset` applies `supabase/migrations`; keys from `npx supabase status -o env`. `npm run test:rls` proves cross-user isolation. |
+| Desktop | run `release/win-unpacked/Walnut.exe --user-data-dir=%TEMP%\walnut-test`; never install over the real app until release day |
+| Android | the `walnut` emulator only; the published APK is untouched |
+| Web | `vite preview` on loopback; no Vercel deploy until release |
 
 Local toolchain facts: Android SDK is at `C:/AndroidSdk/sdk` via `android/local.properties`
 (gitignored); there is no JDK on PATH by default (preflight explains the remedy). Node is pinned

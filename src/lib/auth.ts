@@ -3,7 +3,10 @@ import type { Session, User } from '@supabase/supabase-js';
 import { backendConfigured, supabase } from './supabase';
 import { WEB_ORIGIN } from './downloads';
 import { clearCached, isDirty } from './storage';
+import { passwordProblem } from './password';
 import { upiTrackAvailable, UpiTracker } from './upi-native';
+
+export { MIN_PASSWORD_LENGTH, passwordProblem } from './password';
 
 export interface AuthState {
   /** Null until the stored session has been checked. */
@@ -14,6 +17,11 @@ export interface AuthState {
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<{ needsConfirmation: boolean }>;
   signOut: () => Promise<void>;
+  /** Emails a recovery link; it lands back in the app as a PASSWORD_RECOVERY session. */
+  requestPasswordReset: (email: string) => Promise<void>;
+  updatePassword: (password: string) => Promise<void>;
+  /** True once a recovery link opened this app, until the new password is saved. */
+  recovering: boolean;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
@@ -45,6 +53,9 @@ export function authErrorMessage(err: unknown): string {
   if (text.includes('unable to validate email') || text.includes('invalid email')) {
     return 'That email address does not look valid.';
   }
+  if (text.includes('should be different') || text.includes('same password')) {
+    return 'Choose a password you have not used on this account before.';
+  }
   if (status === 429 || text.includes('rate limit') || text.includes('too many')) {
     return 'Too many attempts. Wait a minute and try again.';
   }
@@ -55,6 +66,7 @@ export function authErrorMessage(err: unknown): string {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(backendConfigured);
+  const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
     if (!supabase) return;
@@ -69,8 +81,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) setLoading(false);
       });
 
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => {
-      if (!cancelled) setSession(next);
+    const { data } = supabase.auth.onAuthStateChange((event, next) => {
+      if (cancelled) return;
+      // A recovery link signs the user in for one purpose: setting a new password.
+      if (event === 'PASSWORD_RECOVERY') setRecovering(true);
+      setSession(next);
     });
 
     return () => {
@@ -99,6 +114,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { needsConfirmation: !data.session };
   }, []);
 
+  const requestPasswordReset = useCallback(async (email: string) => {
+    if (!supabase) throw new Error('Sign-in is not configured.');
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.protocol === 'file:' ? WEB_ORIGIN : window.location.origin,
+    });
+    if (error) throw error;
+  }, []);
+
+  const updatePassword = useCallback(async (password: string) => {
+    if (!supabase) throw new Error('Sign-in is not configured.');
+    if (passwordProblem(password)) throw new Error('Use at least 8 characters for your password.');
+    const { error } = await supabase.auth.updateUser({ password });
+    if (error) throw error;
+    // The recovery session becomes an ordinary session; let the app open.
+    setRecovering(false);
+  }, []);
+
   const signOut = useCallback(async () => {
     if (!supabase) return;
     const { data } = await supabase.auth.getSession();
@@ -119,8 +151,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AuthState>(
-    () => ({ session, user: session?.user ?? null, loading, signIn, signUp, signOut }),
-    [session, loading, signIn, signUp, signOut],
+    () => ({
+      session,
+      user: session?.user ?? null,
+      loading,
+      signIn,
+      signUp,
+      signOut,
+      requestPasswordReset,
+      updatePassword,
+      recovering,
+    }),
+    [session, loading, signIn, signUp, signOut, requestPasswordReset, updatePassword, recovering],
   );
 
   return createElement(AuthContext.Provider, { value }, children);

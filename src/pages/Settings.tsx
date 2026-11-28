@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Store } from '../store';
 import {
   SNAPSHOT_LIMIT,
@@ -17,7 +17,14 @@ import { AccountsPanel } from '../components/AccountsPanel';
 import { Select } from '../components/Select';
 import { currencyOptionsWith } from '../lib/currencies';
 import { confirmDialog } from '../components/confirm';
-import { authErrorMessage, useAuth } from '../lib/auth';
+import { authErrorMessage, passwordProblem, useAuth } from '../lib/auth';
+import {
+  createBackup,
+  fetchBackup,
+  listBackups,
+  remoteEnabled,
+  type CloudBackupInfo,
+} from '../lib/remote';
 import { Logo } from '../components/Logo';
 import { replayTour } from '../components/Tour';
 import { UpdatePanel } from '../components/UpdatePanel';
@@ -160,6 +167,195 @@ function UpiAutoTrackCard({ store }: { store: Store }) {
   );
 }
 
+function ChangePasswordCard() {
+  const { updatePassword } = useAuth();
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [error, setError] = useState('');
+  const [saved, setSaved] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError('');
+    setSaved(false);
+    const problem = passwordProblem(password, confirm);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setBusy(true);
+    try {
+      await updatePassword(password);
+      setPassword('');
+      setConfirm('');
+      setSaved(true);
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card col-6">
+      <div className="card-head">
+        <div><h2>Password</h2><p>Change the password for this account</p></div>
+      </div>
+      <form className="form-grid" onSubmit={submit} noValidate>
+        <label>
+          New password
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={password}
+            placeholder="At least 8 characters"
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        <label>
+          Confirm password
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={confirm}
+            placeholder="Repeat it"
+            onChange={(e) => setConfirm(e.target.value)}
+          />
+        </label>
+        {error && <p className="error" role="alert">{error}</p>}
+        {saved && <p className="muted small" role="status">Password updated on this account.</p>}
+        <button className="btn" type="submit" disabled={busy}>
+          {busy ? 'Saving…' : 'Update password'}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function backupSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function CloudBackupCard({ store }: { store: Store }) {
+  const { user } = useAuth();
+  const { data, replaceAll } = store;
+  const [items, setItems] = useState<CloudBackupInfo[]>([]);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (!remoteEnabled || !user) {
+      setLoading(false);
+      return;
+    }
+    try {
+      setItems(await listBackups(user.id));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not load cloud backups.');
+    } finally {
+      setLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!remoteEnabled) return null;
+
+  async function backUpNow() {
+    if (!user) return;
+    setBusy(true);
+    setError('');
+    setNote('');
+    try {
+      await createBackup(user.id, data);
+      setNote('Snapshot saved to your account.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save a snapshot.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore(item: CloudBackupInfo) {
+    if (!user) return;
+    const ok = await confirmDialog({
+      title: 'Restore this cloud backup?',
+      message: `This replaces the budget with the copy from ${snapshotDay(item.takenAt)} at ${snapshotTime(item.takenAt)}. A copy of the current data is kept on this device first.`,
+      confirmLabel: 'Restore',
+      tone: 'danger',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError('');
+    setNote('');
+    try {
+      const doc = await fetchBackup(user.id, item.id);
+      if (!doc) throw new Error('That backup is no longer available.');
+      saveSnapshot(user.id, data);
+      replaceAll(parseData(JSON.stringify(doc)));
+      setNote('Restored. The change syncs to your other devices.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore that backup.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card col-6">
+      <div className="card-head">
+        <div><h2>Cloud backups</h2><p>Server-side copies, kept for 30 days</p></div>
+        <button className="btn small" onClick={() => void backUpNow()} disabled={busy}>
+          Back up now
+        </button>
+      </div>
+      {loading ? (
+        <p className="muted small">Loading…</p>
+      ) : items.length === 0 ? (
+        <div className="recovery-empty">
+          <Icon name="check" size={17} />
+          <span>No cloud copies yet. Walnut takes one nightly once syncing has completed.</span>
+        </div>
+      ) : (
+        <ul className="snapshot-list">
+          {items.map((item) => (
+            <li className="snapshot-row" key={item.id}>
+              <div className="snapshot-text">
+                <div className="snapshot-when">
+                  <strong>{snapshotDay(item.takenAt)}</strong>
+                  <span>{snapshotTime(item.takenAt)}</span>
+                </div>
+                <div className="snapshot-meta">
+                  <span>{backupSize(item.bytes)}</span>
+                  <span>v{item.version}</span>
+                </div>
+              </div>
+              <button
+                className="btn small snapshot-restore"
+                onClick={() => void restore(item)}
+                disabled={busy}
+              >
+                Restore
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {note && <p className="muted small" role="status">{note}</p>}
+      {error && <p className="error" style={{ marginTop: 12 }}>{error}</p>}
+    </section>
+  );
+}
+
 export function Settings({ store }: { store: Store }) {
   const { data, update, replaceAll } = store;
   const { user, signOut } = useAuth();
@@ -277,6 +473,8 @@ export function Settings({ store }: { store: Store }) {
           {signOutError && <p className="error" style={{ marginTop: 12 }}>{signOutError}</p>}
         </section>
 
+        <ChangePasswordCard />
+
         <section className="card col-6">
           <div className="card-head"><div><h2>General</h2><p>Display preferences</p></div></div>
           <div className="form-grid">
@@ -338,6 +536,8 @@ export function Settings({ store }: { store: Store }) {
           </div>
           {importError && <p className="error" style={{ marginTop: 12 }}>{importError}</p>}
         </section>
+
+        <CloudBackupCard store={store} />
 
         <section className="card col-6 recovery-card">
           <div className="card-head">

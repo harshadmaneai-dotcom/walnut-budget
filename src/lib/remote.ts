@@ -68,6 +68,58 @@ export async function fetchRemoteTimestamp(userId: string): Promise<string | nul
   return typeof data?.updated_at === 'string' ? data.updated_at : null;
 }
 
+/** Cloud snapshots, written nightly by the database job and on demand from Settings. */
+export interface CloudBackupInfo {
+  id: number;
+  takenAt: string;
+  version: number;
+  bytes: number;
+}
+
+const BACKUP_TABLE = 'walnut_backups';
+
+export async function listBackups(userId: string, limit = 10): Promise<CloudBackupInfo[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from(BACKUP_TABLE)
+    .select('id, taken_at, version, bytes')
+    .eq('user_id', userId)
+    .order('taken_at', { ascending: false })
+    .limit(limit);
+  if (error) throw toMessage(error);
+  return (data ?? []).map((row) => ({
+    id: Number(row.id),
+    takenAt: typeof row.taken_at === 'string' ? row.taken_at : '',
+    version: Number(row.version ?? 0),
+    bytes: Number(row.bytes ?? 0),
+  }));
+}
+
+/** A manual snapshot, so a risky edit has a server-side copy even between nightly runs. */
+export async function createBackup(userId: string, doc: AppData): Promise<void> {
+  if (!supabase) return;
+  const bytes = new TextEncoder().encode(JSON.stringify(doc)).length;
+  const { error } = await supabase.from(BACKUP_TABLE).insert({
+    user_id: userId,
+    version: doc.version,
+    bytes,
+    data: doc,
+  });
+  if (error) throw toMessage(error);
+}
+
+export async function fetchBackup(userId: string, id: number): Promise<AppData | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from(BACKUP_TABLE)
+    .select('data')
+    .eq('user_id', userId)
+    .eq('id', id)
+    .maybeSingle();
+  if (error) throw toMessage(error);
+  return (data?.data as AppData | undefined) ?? null;
+}
+
 /** Saves the document and returns the server's timestamp for the row. */
 export async function saveRemote(userId: string, doc: AppData): Promise<string | null> {
   if (!supabase) return null;
